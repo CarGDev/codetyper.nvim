@@ -5,6 +5,10 @@ local M = {}
 
 local API_BASE = "https://api.anthropic.com"
 local API_VERSION = "2023-06-01"
+local AUTH_MODE_API_KEY = "api_key"
+local AUTH_MODE_CLI = "cli"
+local CLI_MODEL_ALIASES = { "opus", "sonnet" }
+local INVALID_MODE_ERROR = 'Invalid llm.claude.auth_mode: expected "api_key" or "cli"'
 
 local function api_key()
   local value = vim.env.ANTHROPIC_API_KEY
@@ -12,6 +16,20 @@ local function api_key()
     return nil
   end
   return value
+end
+
+local function claude_config()
+  local ok, codetyper = pcall(require, "codetyper")
+  local config = ok and codetyper.get_config and codetyper.get_config()
+  return config and config.llm and config.llm.claude or {}
+end
+
+local function auth_mode()
+  local mode = claude_config().auth_mode
+  if mode == nil then
+    return AUTH_MODE_API_KEY
+  end
+  return mode
 end
 
 local function copy_capabilities(value)
@@ -33,6 +51,28 @@ local function normalize_item(item)
     provider = "claude",
     capabilities = copy_capabilities(item.capabilities),
   }
+end
+
+--- The CLI has no model discovery, so offer its aliases and the configured model.
+local function cli_models()
+  local ids = vim.deepcopy(CLI_MODEL_ALIASES)
+  local configured = claude_config().model
+  if type(configured) == "string" and configured ~= "" and not vim.tbl_contains(ids, configured) then
+    ids[#ids + 1] = configured
+  end
+
+  local result = {}
+  for _, id in ipairs(ids) do
+    result[#result + 1] = normalize_item({ id = id })
+  end
+  return result
+end
+
+--- Whether the API key is the active credential. Unknown modes use neither
+--- credential.
+---@return boolean
+function M.uses_api_key()
+  return auth_mode() == AUTH_MODE_API_KEY
 end
 
 --- Return the environment-only Anthropic key.
@@ -72,7 +112,8 @@ function M.normalize(payload)
   return result
 end
 
---- Fetch Anthropic models using only ANTHROPIC_API_KEY from the environment.
+--- List Anthropic models. cli mode answers locally; api_key mode queries the API
+--- with ANTHROPIC_API_KEY from the environment.
 ---@param callback fun(models: table[]|nil, error: string|nil, metadata: table|nil)
 ---@param options table|nil { base_url: string }
 ---@return table|nil handle
@@ -81,6 +122,20 @@ function M.fetch(callback, options)
     options, callback = callback or {}, function() end
   end
   options = options or {}
+  local mode = auth_mode()
+  if mode == AUTH_MODE_CLI then
+    if M.is_available() then
+      callback(cli_models())
+    else
+      callback(nil, "Anthropic unavailable: the claude CLI was not found on PATH")
+    end
+    return nil
+  end
+  if mode ~= AUTH_MODE_API_KEY then
+    callback(nil, INVALID_MODE_ERROR)
+    return nil
+  end
+
   local key = api_key()
   if not key then
     callback(nil, "Anthropic unavailable: ANTHROPIC_API_KEY is not set")
@@ -112,8 +167,14 @@ function M.source(options)
   end
 end
 
+--- Login state is not probed: an unauthenticated CLI fails at request time.
+---@return boolean
 function M.is_available()
-  return api_key() ~= nil
+  local mode = auth_mode()
+  if mode == AUTH_MODE_CLI then
+    return vim.fn.executable("claude") == 1
+  end
+  return mode == AUTH_MODE_API_KEY and api_key() ~= nil
 end
 
 M.api_version = API_VERSION

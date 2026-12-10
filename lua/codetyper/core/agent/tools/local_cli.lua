@@ -7,6 +7,7 @@ M.MAX_TIMEOUT_MS = 120000
 M.DEFAULT_MAX_STDOUT = 4000
 M.DEFAULT_MAX_STDERR = 4000
 M.MAX_ERROR = 512
+local INVALID_OPTIONS_ERROR = "invalid process options"
 
 local function bounded_text(value, limit)
   if type(value) ~= "string" then
@@ -123,6 +124,52 @@ local function normalize_argv(argv)
   return normalized, nil
 end
 
+local function is_text(value)
+  return type(value) == "string" and not value:find("%z")
+end
+
+local function is_env_map(env)
+  if type(env) ~= "table" then
+    return false
+  end
+
+  for name, value in pairs(env) do
+    if not is_text(name) or name == "" or name:find("=", 1, true) or not is_text(value) then
+      return false
+    end
+  end
+  return true
+end
+
+local function has_valid_process_options(opts)
+  if opts.stdin ~= nil and not is_text(opts.stdin) then
+    return false
+  end
+  if opts.env ~= nil and not is_env_map(opts.env) then
+    return false
+  end
+  return opts.clear_env == nil or type(opts.clear_env) == "boolean"
+end
+
+--- jobstart() rejects an empty Lua table because it converts to a list.
+local function job_env(env)
+  if env and next(env) == nil then
+    return vim.empty_dict()
+  end
+  return env
+end
+
+--- Write the whole input and close the pipe so the child sees end of file.
+local function send_stdin(job_id, input)
+  local ok = pcall(function()
+    if input ~= "" then
+      assert(vim.fn.chansend(job_id, input) > 0)
+    end
+    vim.fn.chanclose(job_id, "stdin")
+  end)
+  return ok
+end
+
 local function append_chunk(chunks, current_size, data, limit)
   if type(data) == "table" then
     data = table.concat(data, "\n")
@@ -162,6 +209,10 @@ local function normalize_response(raw, max_stdout, max_stderr)
 end
 
 --- Run a fixed argv vector asynchronously.
+---
+--- opts.stdin is written to the process and the pipe is then closed. opts.env
+--- is merged into the inherited environment, or replaces it when opts.clear_env
+--- is true. Without these options the process behaves as plain jobstart().
 ---
 --- Tests and adapters can inject opts.runner(argv, opts, done). The default
 --- path uses vim.fn.jobstart directly and never passes argv through a shell.
@@ -213,6 +264,10 @@ function M.run(argv, opts, callback)
     finish({ exit_code = -1, stderr = argv_error })
     return handle
   end
+  if not has_valid_process_options(opts) then
+    finish({ exit_code = -1, stderr = INVALID_OPTIONS_ERROR })
+    return handle
+  end
 
   local timeout_ms = tonumber(opts.timeout_ms) or M.DEFAULT_TIMEOUT_MS
   timeout_ms = math.max(1, math.min(timeout_ms, M.MAX_TIMEOUT_MS))
@@ -251,6 +306,8 @@ function M.run(argv, opts, callback)
 
   local ok, started = pcall(vim.fn.jobstart, normalized, {
     cwd = opts.cwd,
+    env = job_env(opts.env),
+    clear_env = opts.clear_env,
     stdout_buffered = false,
     stderr_buffered = false,
     on_stdout = function(_, data)
@@ -275,6 +332,12 @@ function M.run(argv, opts, callback)
     return handle
   end
   job_id = started
+
+  if opts.stdin and not send_stdin(job_id, opts.stdin) then
+    pcall(vim.fn.jobstop, job_id)
+    finish({ exit_code = -1, stderr = "unable to write process input" })
+    return handle
+  end
 
   vim.defer_fn(function()
     if completed then

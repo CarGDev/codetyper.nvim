@@ -12,6 +12,8 @@ local INJECTED_MODULES = {
   "codetyper.support.flog",
   "codetyper.support.utils",
   "codetyper.config.credentials",
+  "codetyper",
+  "codetyper.core.llm.providers.claude.cli",
 }
 
 local function stub_http()
@@ -294,6 +296,141 @@ describe("Anthropic provider", function()
     for _, message in ipairs(log_messages) do
       assert.is_false(message:find("unit-test-anthropic-secret", 1, true) ~= nil)
     end
+  end)
+
+  local function load_cli_mode(claude_config)
+    package.loaded["codetyper"] = {
+      get_config = function()
+        return { llm = { claude = claude_config } }
+      end,
+    }
+    local calls = {}
+    local handle = { cancel = function() end }
+    package.loaded["codetyper.core.llm.providers.claude.cli"] = {
+      generate = function(request, callback)
+        calls[#calls + 1] = { request = request, callback = callback }
+        return handle
+      end,
+    }
+    local http, requests = stub_http()
+    local modules = load_claude(http)
+    return modules.client, calls, requests, handle
+  end
+
+  local function generate(client, context)
+    local outcome = {}
+    outcome.handle = client.generate("prompt", context, function(text, err, usage)
+      outcome.text, outcome.err, outcome.usage = text, err, usage
+    end)
+    return outcome
+  end
+
+  it("routes cli mode through the CLI transport without an API key or HTTP", function()
+    local client, calls, requests, handle = load_cli_mode({ auth_mode = "cli" })
+    local outcome = generate(client, { system_prompt = "system" })
+
+    assert.are.equal(1, #calls)
+    assert.same({ model = "sonnet", system_prompt = "system", prompt = "prompt" }, calls[1].request)
+    assert.are.equal(handle, outcome.handle)
+
+    calls[1].callback("return true", nil, { prompt_tokens = 4, completion_tokens = 2 })
+    assert.are.equal("return true", outcome.text)
+    assert.is_nil(outcome.err)
+    assert.same({ prompt_tokens = 4, completion_tokens = 2 }, outcome.usage)
+    assert.are.equal(0, #requests)
+  end)
+
+  it("picks the cli model from the context, then the configuration", function()
+    local client, calls = load_cli_mode({ auth_mode = "cli", model = "opus" })
+
+    generate(client, { system_prompt = "system" })
+    generate(client, { system_prompt = "system", model = "haiku" })
+    generate(client, { system_prompt = "system", model_id = "claude-sonnet-4-5" })
+
+    assert.are.equal("opus", calls[1].request.model)
+    assert.are.equal("haiku", calls[2].request.model)
+    assert.are.equal("claude-sonnet-4-5", calls[3].request.model)
+  end)
+
+  it("reports cli transport errors without falling back to the API", function()
+    vim.env.ANTHROPIC_API_KEY = "unit-test-anthropic-secret"
+    local client, calls, requests = load_cli_mode({ auth_mode = "cli" })
+    local outcome = generate(client, { system_prompt = "system" })
+
+    calls[1].callback(nil, "claude CLI failed: unit-test-anthropic-secret")
+
+    assert.is_nil(outcome.text)
+    assert.are.equal("claude CLI failed: [REDACTED]", outcome.err)
+    assert.are.equal(0, #requests)
+  end)
+
+  it("rejects streaming, tools and message history in cli mode", function()
+    local client, calls, requests = load_cli_mode({ auth_mode = "cli" })
+
+    local streamed = generate(client, { stream = true })
+    local tooled = generate(client, { tools = {} })
+    local history = generate(client, { messages = { { role = "user", content = "earlier" } } })
+
+    assert.matches("streaming is not supported", streamed.err)
+    assert.matches("tools are not supported", tooled.err)
+    assert.matches("message history is not supported", history.err)
+    assert.are.equal(0, #calls)
+    assert.are.equal(0, #requests)
+  end)
+
+  it("fails closed on an invalid auth_mode", function()
+    vim.env.ANTHROPIC_API_KEY = "unit-test-anthropic-secret"
+    for _, auth_mode in ipairs({ "oauth", "CLI", "", "__proto__", "constructor", false, 1, {} }) do
+      local client, calls, requests = load_cli_mode({ auth_mode = auth_mode })
+      local outcome = generate(client, { system_prompt = "system" })
+
+      assert.is_nil(outcome.text)
+      assert.matches("Invalid llm.claude.auth_mode", outcome.err)
+      assert.are.equal(0, #calls)
+      assert.are.equal(0, #requests)
+
+      local valid, validation_error = client.validate()
+      assert.is_false(valid)
+      assert.matches("Invalid llm.claude.auth_mode", validation_error)
+    end
+  end)
+
+  it("keeps the API path when auth_mode is api_key", function()
+    vim.env.ANTHROPIC_API_KEY = "unit-test-anthropic-secret"
+    local client, calls, requests = load_cli_mode({ auth_mode = "api_key", model = "opus" })
+
+    generate(client, { system_prompt = "system" })
+
+    assert.are.equal(0, #calls)
+    assert.are.equal("claude-sonnet-4-5", vim.json.decode(requests[1].body).model)
+  end)
+
+  it("validates cli mode by the presence of the claude binary", function()
+    local original_executable = vim.fn.executable
+    local client = load_cli_mode({ auth_mode = "cli" })
+    local found, missing, missing_error
+
+    local ok, failure = pcall(function()
+      vim.fn.executable = function(name)
+        return name == "claude" and 1 or 0
+      end
+      found = client.validate()
+      vim.fn.executable = function()
+        return 0
+      end
+      missing, missing_error = client.validate()
+    end)
+    vim.fn.executable = original_executable
+
+    assert.is_true(ok, failure)
+    assert.is_true(found)
+    assert.is_false(missing)
+    assert.matches("claude CLI was not found", missing_error)
+  end)
+
+  it("defaults the configured auth_mode to api_key", function()
+    local defaults = require("codetyper.constants.defaults")
+    assert.are.equal("api_key", defaults.get_defaults().llm.claude.auth_mode)
   end)
 
   it("exposes Ollama tags as provider descriptors for the catalog seam", function()

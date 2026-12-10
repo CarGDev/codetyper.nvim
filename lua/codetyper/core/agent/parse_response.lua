@@ -2,6 +2,7 @@
 --- Handles both fenced and unfenced content blocks.
 
 local flog = require("codetyper.support.flog") -- TODO: remove after debugging
+local fences = require("codetyper.core.llm.shared.fences")
 
 ---@class FileOperation
 ---@field action "create"|"modify"|"delete"
@@ -124,12 +125,16 @@ end
 
 --- Strip code fences from content if present
 ---@param body string
+---@param path string Target file, whose own fences must survive when it is markdown
 ---@return string cleaned content
-local function strip_fences(body)
-  -- Remove opening fence: ```lua or ```
-  local content = body:gsub("^```[^\n]*\n", "")
+local function strip_fences(body, path)
+  -- A fenced body ends at its closing fence; anything after it is commentary
+  local fenced = fences.leading_block(body, path:match("%.md$") ~= nil)
+  if fenced then
+    return fenced
+  end
   -- Remove closing fence
-  content = content:gsub("\n```%s*$", "")
+  local content = body:gsub("\n```%s*$", "")
   content = content:gsub("^```%s*$", "")
   return content
 end
@@ -263,7 +268,7 @@ local function parse_response(response, project_root, target_path)
     end
 
     if section.action == "FILE:CREATE" then
-      local content = strip_fences(section.body)
+      local content = strip_fences(section.body, full_path)
       if content:match("^%s*$") then
         local warning = "Dropped FILE:CREATE with empty/truncated body: " .. full_path
         table.insert(warnings, warning)

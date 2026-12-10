@@ -4,7 +4,11 @@ local queue = require("codetyper.core.events.queue")
 --- Tear down the thinking window, throbber, timer, and queue listener
 local function close_window()
   if state.timer then
-    pcall(vim.fn.timer_stop, state.timer)
+    -- A libuv timer from vim.defer_fn, which vim.fn.timer_stop cannot convert
+    if not state.timer:is_closing() then
+      state.timer:stop()
+      state.timer:close()
+    end
     state.timer = nil
   end
   if state.throbber then

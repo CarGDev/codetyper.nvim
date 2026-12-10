@@ -15,8 +15,9 @@ end
 
 --- Parse an Anthropic response into Codetyper's common generation contract.
 ---@param parsed table|nil
+---@param prompt_type string|nil
 ---@return table { code: string|nil, error: string|nil, usage: table|nil }
-function M.parse(parsed)
+function M.parse(parsed, prompt_type)
   if type(parsed) ~= "table" then
     return { code = nil, error = "Empty response", usage = nil }
   end
@@ -42,7 +43,7 @@ function M.parse(parsed)
 
   local raw_usage = type(parsed.usage) == "table" and parsed.usage or {}
   return {
-    code = extract_code(table.concat(text_parts)),
+    code = extract_code(table.concat(text_parts), prompt_type),
     error = nil,
     usage = {
       prompt_tokens = raw_usage.input_tokens or 0,

@@ -26,6 +26,7 @@
 ---@class ClaudeConfig
 ---@field model string Anthropic model to use
 ---@field ask_model string|nil Optional cheaper model for questions
+---@field auth_mode? "api_key"|"cli" API key (default) or the local `claude` CLI login
 
 ---@class OpenAIConfig
 ---@field model string ChatGPT subscription model to use

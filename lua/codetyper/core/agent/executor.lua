@@ -53,24 +53,31 @@ end
 ---@return string|nil error
 function M.modify_file(path, search, replace, opts)
   opts = opts or {}
-  -- Read current content
-  local ok_read, lines = pcall(vim.fn.readfile, path)
-  if not ok_read or not lines then
+  local source = io.open(path, "rb")
+  if not source then
     return false, "Cannot read file: " .. path
   end
+  local raw = source:read("*a")
+  source:close()
 
-  local content = table.concat(lines, "\n")
+  -- Match with LF only, then restore the file's own line endings
+  local uses_crlf = raw:find("\r\n", 1, true) ~= nil
+  local content = raw:gsub("\r\n", "\n")
+  -- A function result is inserted literally; a string would expand "%" captures
+  local function literal_replacement()
+    return replace
+  end
 
   -- Find and replace (exact match)
   local escaped_search = search:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
-  local new_content, count = content:gsub(escaped_search, replace, 1)
+  local new_content, count = content:gsub(escaped_search, literal_replacement, 1)
 
   if count == 0 then
     -- Try with normalized whitespace (trim trailing spaces per line)
     local norm_content = content:gsub(" +\n", "\n")
     local norm_search = search:gsub(" +\n", "\n")
     local norm_escaped = norm_search:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
-    new_content, count = norm_content:gsub(norm_escaped, replace, 1)
+    new_content, count = norm_content:gsub(norm_escaped, literal_replacement, 1)
 
     if count == 0 then
       flog.warn("agent.exec", "SEARCH text not found in " .. path) -- TODO: remove after debugging
@@ -81,18 +88,19 @@ function M.modify_file(path, search, replace, opts)
   -- Refuse to write back a collapsed/empty result unless explicitly allowed —
   -- this is the confirmed data-loss vector: a failed/degenerate replace must
   -- never silently empty a real file on disk.
-  if (not new_content or new_content == "") and not opts.allow_empty then
+  -- A file left with only its final newline is just as empty
+  if (not new_content or new_content:match("^\n*$")) and not opts.allow_empty then
     flog.warn("agent.exec", "refusing to write empty content: " .. path) -- TODO: remove after debugging
     return false, "Refusing to write empty content: " .. path
   end
 
   -- Write back
-  local new_lines = vim.split(new_content, "\n", { plain = true })
-  local f = io.open(path, "w")
+  local new_lines = vim.split((new_content:gsub("\n$", "")), "\n", { plain = true })
+  local f = io.open(path, "wb")
   if not f then
     return false, "Cannot write file: " .. path
   end
-  f:write(new_content)
+  f:write(uses_crlf and (new_content:gsub("\n", "\r\n")) or new_content)
   f:close()
 
   flog.info("agent.exec", "modified: " .. path) -- TODO: remove after debugging
@@ -143,13 +151,13 @@ function M.execute(operations)
   local failed = 0
   local errors = {}
 
-  -- Deduplicate: keep only the LAST operation per path+action
-  -- (the model may repeat the same FILE: block multiple times)
+  -- Deduplicate repeated FILE: blocks, keeping the LAST one. A file may carry
+  -- several distinct edits, so modifications are told apart by their SEARCH text.
   local seen = {}
   local deduped = {}
   for i = #operations, 1, -1 do
     local op = operations[i]
-    local key = (op.action or "") .. ":" .. (op.path or "")
+    local key = table.concat({ op.action or "", op.path or "", op.search or "" }, "\0")
     if not seen[key] then
       seen[key] = true
       table.insert(deduped, 1, op)

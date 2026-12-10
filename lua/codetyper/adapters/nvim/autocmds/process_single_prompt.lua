@@ -165,7 +165,9 @@ local function process_single_prompt(bufnr, prompt, current_file, skip_processed
     end
     local event_range = { start_line = range_start, end_line = range_end }
 
-    local range_for_marks = scope_range or event_range
+    -- The marks follow the region the response replaces, never the enclosing
+    -- scope: the model is only asked to rewrite the tagged lines.
+    local range_for_marks = event_range
     local injection_marks = create_injection_marks(target_bufnr, range_for_marks)
 
     flog.info("process_single_prompt", string.format( -- TODO: remove after debugging

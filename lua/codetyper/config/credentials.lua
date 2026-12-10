@@ -22,6 +22,11 @@ local function has_value(value)
   return type(value) == "string" and value:match("%S") ~= nil
 end
 
+--- Required lazily: the adapter depends on runtime config.
+local function claude_models()
+  return require("codetyper.core.llm.providers.claude.models")
+end
+
 --- Remove secrets that must never cross the Anthropic environment boundary.
 ---@param data table|nil Credential metadata
 ---@return table Sanitized credential metadata
@@ -224,7 +229,9 @@ function M.list_providers()
   for _, provider in ipairs(all_providers) do
     local provider_data = data.providers and data.providers[provider]
     local has_stored_key = provider ~= "claude" and provider ~= "openai" and provider_data and has_value(provider_data.api_key)
-    local has_environment_key = provider == "claude" and has_value(vim.env.ANTHROPIC_API_KEY)
+    local has_environment_key = provider == "claude"
+      and claude_models().uses_api_key()
+      and has_value(vim.env.ANTHROPIC_API_KEY)
     local has_model = provider_data and provider_data.model and provider_data.model ~= ""
 
     local configured_from_config = false
@@ -241,7 +248,7 @@ function M.list_providers()
         elseif provider == "ollama" then
           configured_from_config = pc.host ~= nil
         elseif provider == "claude" then
-          configured_from_config = has_environment_key
+          configured_from_config = claude_models().is_available()
         elseif provider == "openai" then
           local ok_auth, openai_auth = pcall(require, "codetyper.core.llm.providers.openai.auth")
           configured_from_config = ok_auth and openai_auth.is_authenticated and openai_auth.is_authenticated() or false
@@ -650,8 +657,9 @@ local function is_provider_configured(provider)
       return true, "config"
     end
   elseif provider == "claude" then
-    if has_value(vim.env.ANTHROPIC_API_KEY) then
-      return true, "environment"
+    local models = claude_models()
+    if models.is_available() then
+      return true, models.uses_api_key() and "environment" or "config"
     end
   elseif provider == "openai" then
     local ok_auth, openai_auth = pcall(require, "codetyper.core.llm.providers.openai.auth")

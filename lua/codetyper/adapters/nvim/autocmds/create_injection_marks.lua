@@ -1,7 +1,7 @@
 --- Create extmarks for injection range so position survives user edits
 ---@param target_bufnr number Target buffer (where code will be injected)
 ---@param range { start_line: number, end_line: number } Range to mark (1-based)
----@return table|nil injection_marks { start_mark, end_mark } or nil if buffer invalid
+---@return table|nil injection_marks { start_mark, end_mark, original_lines } or nil if buffer invalid
 local function create_injection_marks(target_bufnr, range)
   if not range or target_bufnr == -1 or not vim.api.nvim_buf_is_valid(target_bufnr) then
     return nil
@@ -25,7 +25,8 @@ local function create_injection_marks(target_bufnr, range)
   if not start_mark.id or not end_mark.id then
     return nil
   end
-  return { start_mark = start_mark, end_mark = end_mark }
+  local original_lines = vim.api.nvim_buf_get_lines(target_bufnr, start_line - 1, end_line, false)
+  return { start_mark = start_mark, end_mark = end_mark, original_lines = original_lines }
 end
 
 return create_injection_marks

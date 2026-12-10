@@ -189,7 +189,7 @@ function M.generate(prompt, context, callback)
         return
       end
 
-      local result = parse_response(parsed)
+      local result = parse_response(parsed, context and context.prompt_type)
 
       -- Record usage
       if result.usage then
@@ -322,7 +322,7 @@ function M.generate_structured(prompt, context, callbacks)
             callbacks.on_error(auth.safe_error(http_err))
             return
           end
-          local fb_result = parse_response(parsed)
+          local fb_result = parse_response(parsed, context and context.prompt_type)
           if fb_result.error then
             callbacks.on_error(auth.safe_error(fb_result.error))
             return

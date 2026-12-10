@@ -69,11 +69,8 @@ describe("executor.modify_file — write-back guard", function()
     local path = root .. "/module.lua"
     write_file(path, "local a = 1\nlocal b = 2\n")
 
-    -- readfile() drops the trailing newline, so the SEARCH text below must
-    -- match the joined-without-trailing-newline content exactly for the
-    -- gsub to succeed — this SEARCH matches the ENTIRE body, and REPLACE
-    -- is empty, which would collapse new_content to "" and must be
-    -- rejected by default (not silently written as an emptied file).
+    -- SEARCH matches the entire body and REPLACE is empty: only the final
+    -- newline would survive, which must be rejected as an emptied file.
     local ok, err = executor.modify_file(path, "local a = 1\nlocal b = 2", "")
 
     assert.is_false(ok)
@@ -90,9 +87,7 @@ describe("executor.modify_file — write-back guard", function()
 
     assert.is_true(ok)
     vim.wait(30)
-    -- readfile() drops the trailing newline when splitting into lines, so the
-    -- re-joined content written back has no trailing "\n" either.
-    assert.are.equal("local a = 99\nlocal b = 2", read_file(path))
+    assert.are.equal("local a = 99\nlocal b = 2\n", read_file(path))
   end)
 end)
 

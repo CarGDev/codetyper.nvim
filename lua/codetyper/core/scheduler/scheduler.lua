@@ -8,6 +8,7 @@ local M = {}
 
 local queue = require("codetyper.core.events.queue")
 local patch = require("codetyper.core.diff.patch")
+local extract_code = require("codetyper.core.llm.shared.extract_code")
 local worker = require("codetyper.core.scheduler.worker")
 local confidence_mod = require("codetyper.core.llm.confidence")
 local context_modal_setup = require("codetyper.adapters.nvim.ui.context_modal.setup")
@@ -447,7 +448,7 @@ local function handle_worker_result(event, result)
         if cleaned:match("^%s*@thinking") then
           cleaned = cleaned:gsub("^%s*@thinking.-\n", "")
         end
-        cleaned = vim.trim(cleaned)
+        cleaned = extract_code(cleaned)
         if #cleaned < 5 then cleaned = final_response end
         local p = patch.create_from_event(event, cleaned, result.confidence)
         patch.queue_patch(p)
