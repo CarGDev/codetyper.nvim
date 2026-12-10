@@ -1,36 +1,42 @@
---- Extract code from LLM response — strip markdown fences, explanations, special tokens
+--- Extract code from an LLM response without altering the code itself.
+local fences = require("codetyper.core.llm.shared.fences")
+local is_agent_payload = require("codetyper.core.llm.shared.agent_payload")
 
---- Parse LLM response and extract code
----@param response string Raw LLM response
----@return string Extracted code
-local function extract_code(response)
-  local code = response
+--- Answers to these prompt types are read by a person, markdown included.
+local PROSE_PROMPT_TYPES = {
+  ask = true,
+  explain = true,
+}
 
-  -- Remove markdown code blocks with language tags
-  code = code:gsub("```%w+%s*\n", "")
-  code = code:gsub("```%w+%s*$", "")
-  code = code:gsub("^```%w*\n?", "")
-  code = code:gsub("\n?```%s*$", "")
-  code = code:gsub("\n```\n", "\n")
-  code = code:gsub("```", "")
-
-  -- Remove common explanation prefixes
+local function strip_unfenced_prose(code)
   code = code:gsub("^Here.-:\n", "")
-  code = code:gsub("^Here's.-:\n", "")
   code = code:gsub("^This.-:\n", "")
   code = code:gsub("^The following.-:\n", "")
   code = code:gsub("^Below.-:\n", "")
 
-  -- Remove common explanation suffixes
   code = code:gsub("\n\nThis code.-$", "")
   code = code:gsub("\n\nThe above.-$", "")
   code = code:gsub("\n\nNote:.-$", "")
   code = code:gsub("\n\nExplanation:.-$", "")
-
-  -- Trim whitespace
-  code = code:match("^%s*(.-)%s*$") or code
-
   return code
+end
+
+--- Drop surrounding blank lines while keeping the first line's indentation.
+local function trim_blank_edges(code)
+  code = code:gsub("^%s*\n", "")
+  return (code:gsub("%s+$", ""))
+end
+
+---@param response string Raw LLM response
+---@param prompt_type string|nil "ask" and "explain" answers are returned untouched
+---@return string Extracted code
+local function extract_code(response, prompt_type)
+  if PROSE_PROMPT_TYPES[prompt_type] or is_agent_payload(response) then
+    return response
+  end
+
+  local code = fences.outer_block(response) or response:match("^%s*```([^\n]-)```%s*$")
+  return trim_blank_edges(code or strip_unfenced_prose(response))
 end
 
 return extract_code

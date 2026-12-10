@@ -482,6 +482,31 @@ local function is_safe_to_modify()
   return true
 end
 
+--- Whether the range about to be replaced still holds the text the request was made for.
+--- Deleting that text collapses the marks onto a neighbouring line while they stay valid.
+---@param patch PatchCandidate
+---@param bufnr number
+---@return boolean
+local function holds_marked_text(patch, bufnr)
+  local injection = patch.injection_marks
+  if not injection or not injection.original_lines then
+    return true
+  end
+
+  local range = patch.injection_range
+  local marks = require("codetyper.core.marks")
+  if marks.is_valid(injection.start_mark) and marks.is_valid(injection.end_mark) then
+    local start_row, _, end_row = marks.range_to_vim(injection.start_mark, injection.end_mark)
+    range = { start_line = start_row + 1, end_line = end_row + 1 }
+  end
+  if not range then
+    return false
+  end
+
+  local current = vim.api.nvim_buf_get_lines(bufnr, range.start_line - 1, range.end_line, false)
+  return vim.deep_equal(current, injection.original_lines)
+end
+
 --- Apply a patch to the target buffer
 ---@param patch PatchCandidate
 ---@return boolean success
@@ -697,6 +722,15 @@ function M.apply(patch)
 
       return true, nil
     end
+  end
+
+  if patch.injection_strategy == "replace" and not holds_marked_text(patch, target_bufnr) then
+    M.mark_rejected(patch.id, "tag_changed")
+    require("codetyper.support.utils").notify(
+      "Prompt tag changed or removed while waiting; code was not inserted",
+      vim.log.levels.WARN
+    )
+    return false, "tag_changed"
   end
 
   -- Use smart injection module for intelligent import handling

@@ -4,8 +4,9 @@ local flog = require("codetyper.support.flog") -- TODO: remove after debugging
 
 --- Parse Copilot API response
 ---@param parsed table JSON-decoded response
+---@param prompt_type string|nil
 ---@return table { code: string|nil, error: string|nil, usage: table|nil, rate_limited: boolean }
-local function parse(parsed)
+local function parse(parsed, prompt_type)
   if not parsed then
     return { code = nil, error = "Empty response", usage = nil, rate_limited = false }
   end
@@ -23,7 +24,7 @@ local function parse(parsed)
   -- Extract code from response
   if parsed.choices and parsed.choices[1] and parsed.choices[1].message then
     local raw_content = parsed.choices[1].message.content
-    local code = extract_code(raw_content)
+    local code = extract_code(raw_content, prompt_type)
     flog.info("copilot.response", string.format( -- TODO: remove after debugging
       "OK: raw_len=%d extracted_len=%d", #(raw_content or ""), #(code or "")
     ))

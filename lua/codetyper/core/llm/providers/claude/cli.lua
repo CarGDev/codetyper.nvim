@@ -115,7 +115,7 @@ end
 --- Turn a process result into code or an error. Partial output is never code.
 ---@param result table
 ---@return string|nil code, string|nil error, table|nil usage
-local function interpret(result)
+local function interpret(result, prompt_type)
   if result.cancelled then
     return nil, "claude CLI request cancelled"
   end
@@ -144,11 +144,11 @@ local function interpret(result)
   if type(envelope.result) ~= "string" or envelope.result == "" then
     return nil, "claude CLI returned an unexpected response"
   end
-  return extract_code(envelope.result), nil, to_usage(envelope.usage)
+  return extract_code(envelope.result, prompt_type), nil, to_usage(envelope.usage)
 end
 
 --- Generate through `claude --print` in a throwaway empty directory.
----@param request { model: string, system_prompt: string|nil, prompt: string }
+---@param request { model: string, system_prompt: string|nil, prompt: string, prompt_type: string|nil }
 ---@param callback fun(code: string|nil, error: string|nil, usage: table|nil)
 ---@param options table|nil { runner: function } forwarded to local_cli.run
 ---@return table|nil handle with cancel()
@@ -174,7 +174,7 @@ function M.generate(request, callback, options)
     runner = options and options.runner,
   }, function(result)
     vim.fn.delete(cwd, "rf")
-    callback(interpret(result))
+    callback(interpret(result, request.prompt_type))
   end)
 end
 

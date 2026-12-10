@@ -17,9 +17,8 @@ local function check_all_prompts()
 
   local codetyper = require("codetyper")
   local ct_config = codetyper.get_config()
-  local scheduler_enabled = ct_config and ct_config.scheduler and ct_config.scheduler.enabled
-
-  if not scheduler_enabled then
+  -- The scheduler is on unless the user turns it off; the defaults omit the key
+  if ct_config and ct_config.scheduler and ct_config.scheduler.enabled == false then
     return
   end
 

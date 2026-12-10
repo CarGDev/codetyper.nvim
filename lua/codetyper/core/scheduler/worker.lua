@@ -8,6 +8,8 @@ local M = {}
 
 local params = require("codetyper.params.agents.worker")
 local confidence = require("codetyper.core.llm.confidence")
+local fences = require("codetyper.core.llm.shared.fences")
+local is_agent_payload = require("codetyper.core.llm.shared.agent_payload")
 local flog = require("codetyper.support.flog") -- TODO: remove after debugging
 local utils = require("codetyper.support.utils")
 
@@ -98,19 +100,6 @@ local function needs_more_context(response)
   return false
 end
 
---- Check if response contains SEARCH/REPLACE blocks
----@param response string
----@return boolean
-local function has_search_replace_blocks(response)
-  if not response then
-    return false
-  end
-  -- Check for any of the supported SEARCH/REPLACE formats
-  return response:match("<<<<<<<%s*SEARCH") ~= nil
-    or response:match("%-%-%-%-%-%-%-?%s*SEARCH") ~= nil
-    or response:match("%[SEARCH%]") ~= nil
-end
-
 --- Clean LLM response to extract only code
 ---@param response string Raw LLM response
 ---@param filetype string|nil File type for language detection
@@ -155,10 +144,55 @@ local function strip_thinking_block(text)
   return text
 end
 
---- Clean LLM response to extract only code
----@param response string Raw LLM response
----@param filetype string|nil File type for language detection
----@return string Cleaned code
+--- Lines that are code on their own despite carrying no punctuation.
+local BARE_KEYWORDS = {
+  ["begin"] = true,
+  ["break"] = true,
+  ["continue"] = true,
+  ["default"] = true,
+  ["done"] = true,
+  ["else"] = true,
+  ["end"] = true,
+  ["esac"] = true,
+  ["false"] = true,
+  ["finally"] = true,
+  ["loop"] = true,
+  ["nil"] = true,
+  ["None"] = true,
+  ["null"] = true,
+  ["pass"] = true,
+  ["repeat"] = true,
+  ["return"] = true,
+  ["then"] = true,
+  ["true"] = true,
+  ["try"] = true,
+}
+
+local MIN_SENTENCE_SPACES = 2
+
+--- Prose between two code blocks starts a new capitalized, multi-word paragraph.
+--- Anything less certain is kept, because cutting there silently loses code.
+---@param lines string[]
+---@param index number
+---@return boolean
+local function starts_prose_paragraph(lines, index)
+  local previous = lines[index - 1]
+  if not previous or previous:match("%S") then
+    return false
+  end
+  local line = lines[index]
+  local _, spaces = line:gsub("%s+", "")
+  return line:match("^%u") ~= nil and spaces >= MIN_SENTENCE_SPACES
+end
+
+--- Drop surrounding blank lines while keeping the first line's indentation.
+---@param text string
+---@return string
+local function trim_blank_edges(text)
+  local trimmed = text:gsub("^%s*\n", ""):gsub("%s+$", "")
+  return trimmed
+end
+
 --- Detect whether a line looks like code based on structural signals.
 --- Checks for syntax characters, indentation, and symbol density
 --- rather than trying to enumerate English phrases.
@@ -167,7 +201,7 @@ end
 local function is_code_line(line)
   -- Empty or very short lines are ambiguous — treat as code to avoid
   -- stripping blank separators inside code blocks
-  if #line < 3 then
+  if #line < 3 or BARE_KEYWORDS[line] then
     return true
   end
 
@@ -189,6 +223,9 @@ local function is_code_line(line)
     or line:match("^%s*function%s")
     or line:match("^%s*return%s")
     or line:match("^%s*if%s")
+    or line:match("^%s*elseif%s")
+    or line:match("^%s*elif%s")
+    or line:match("^%s*except%s")
     or line:match("^%s*for%s")
     or line:match("^%s*while%s")
     or line:match("^%s*class%s")
@@ -221,6 +258,10 @@ local function is_code_line(line)
   return false
 end
 
+--- Clean LLM response to extract only code
+---@param response string Raw LLM response
+---@param filetype string|nil File type for language detection
+---@return string Cleaned code
 local function clean_response(response, filetype)
   if not response then
     return ""
@@ -236,8 +277,8 @@ local function clean_response(response, filetype)
   cleaned = cleaned:gsub("<｜end▁of▁sentence｜>", "")
   cleaned = cleaned:gsub("<|im_start|>", "")
   cleaned = cleaned:gsub("<|im_end|>", "")
-  cleaned = cleaned:gsub("<s>", "")
-  cleaned = cleaned:gsub("</s>", "")
+  cleaned = cleaned:gsub("^<s>", "")
+  cleaned = cleaned:gsub("</s>%s*$", "")
   cleaned = cleaned:gsub("<|endoftext|>", "")
 
   -- Remove the original prompt tags /@ ... @/ if they appear in output
@@ -246,22 +287,12 @@ local function clean_response(response, filetype)
 
   -- IMPORTANT: If response contains SEARCH/REPLACE blocks, preserve them!
   -- Don't extract from markdown or remove "explanations" that are actually part of the format
-  if has_search_replace_blocks(cleaned) then
-    -- Just trim whitespace and return - the blocks will be parsed by search_replace module
+  if is_agent_payload(cleaned) then
+    -- Just trim whitespace and return - these markers are parsed later
     return cleaned:match("^%s*(.-)%s*$") or cleaned
   end
 
-  -- Try to extract code from markdown code blocks
-  -- Match ```language\n...\n``` or just ```\n...\n```
-  local code_block = cleaned:match("```[%w]*\n(.-)\n```")
-  if not code_block then
-    -- Try without newline after language
-    code_block = cleaned:match("```[%w]*(.-)\n```")
-  end
-  if not code_block then
-    -- Try single line code block
-    code_block = cleaned:match("```(.-)```")
-  end
+  local code_block = fences.outer_block(cleaned) or cleaned:match("^%s*```([^\n]-)```%s*$")
 
   if code_block then
     cleaned = code_block
@@ -275,10 +306,7 @@ local function clean_response(response, filetype)
     -- Strip leading prose
     local code_start = 1
     for i, line in ipairs(lines) do
-      local trimmed = line:match("^%s*(.-)%s*$") or ""
-      if trimmed == "" then
-        code_start = i + 1
-      elseif not is_code_line(trimmed) then
+      if not line:match("%S") or not is_code_line((line:gsub("%s+$", ""))) then
         code_start = i + 1
       else
         break
@@ -288,10 +316,7 @@ local function clean_response(response, filetype)
     -- Strip trailing prose
     local code_end = #lines
     for i = #lines, code_start, -1 do
-      local trimmed = lines[i]:match("^%s*(.-)%s*$") or ""
-      if trimmed == "" then
-        code_end = i - 1
-      elseif not is_code_line(trimmed) then
+      if not lines[i]:match("%S") or not is_code_line((lines[i]:gsub("%s+$", ""))) then
         code_end = i - 1
       else
         break
@@ -299,40 +324,20 @@ local function clean_response(response, filetype)
     end
 
     if code_start <= code_end then
-      -- Also detect prose in the MIDDLE of code — this means the model
-      -- output multiple code blocks with explanation between them.
-      -- Truncate at the first interior prose line (keep only the first block).
-      local cut_at = nil
-      local consecutive_prose = 0
-      for i = code_start, code_end do
-        local trimmed = lines[i]:match("^%s*(.-)%s*$") or ""
-        if trimmed ~= "" and not is_code_line(trimmed) then
-          consecutive_prose = consecutive_prose + 1
-          if consecutive_prose >= 1 and not cut_at then
-            cut_at = i - 1
-          end
-        else
-          consecutive_prose = 0
+      -- Explanation between two unfenced blocks: keep only the first block
+      local actual_end = code_end
+      for i = code_start + 1, code_end do
+        if not is_code_line(lines[i]) and starts_prose_paragraph(lines, i) then
+          actual_end = i - 1
+          break
         end
       end
 
-      local actual_end = cut_at or code_end
-      local code_lines = {}
-      for i = code_start, actual_end do
-        table.insert(code_lines, lines[i])
-      end
-      cleaned = table.concat(code_lines, "\n")
+      cleaned = table.concat(lines, "\n", code_start, actual_end)
     end
   end
 
-  -- Remove any remaining markdown artifacts
-  cleaned = cleaned:gsub("^```[%w]*\n?", "")
-  cleaned = cleaned:gsub("\n?```$", "")
-
-  -- Trim whitespace
-  cleaned = cleaned:match("^%s*(.-)%s*$") or cleaned
-
-  return cleaned
+  return trim_blank_edges(cleaned)
 end
 
 --- Active workers
@@ -644,9 +649,11 @@ end
 --- Build prompt using the tier system
 ---@param event table PromptEvent
 ---@param model string|nil Model name for tier selection
+---@param provider string Provider that will serve the request
+---@param requested_model string|nil Model to ask the provider for; nil keeps its default
 ---@return string prompt
 ---@return table context
-local function build_prompt(event, model, provider)
+local function build_prompt(event, model, provider, requested_model)
   local eid = event and event.id
   local gather_context = require("codetyper.core.llm.shared.build_context")
   local tier_router = require("codetyper.prompts.tiers")
@@ -664,7 +671,7 @@ local function build_prompt(event, model, provider)
   local context = {
     target_path = event.target_path,
     provider = event.provider or event.explicit_provider,
-    model = model,
+    model = requested_model,
     target_content = ctx.target_content,
     filetype = ctx.filetype,
     scope = event.scope,
@@ -736,11 +743,13 @@ function M.start(worker)
     local credentials = require("codetyper.config.credentials")
     model_name = model_name or credentials.get_model(worker.worker_type)
   end)
+  -- The provider name only picks a prompt tier; it is not a model the provider knows
+  local requested_model = model_name
   if not model_name then
     model_name = worker.worker_type or "copilot"
   end
 
-  local prompt, context = build_prompt(worker.event, model_name, worker.worker_type)
+  local prompt, context = build_prompt(worker.event, model_name, worker.worker_type, requested_model)
   flog.info("worker", string.format("prompt built: model=%s len=%d", model_name, #(prompt or ""))) -- TODO: remove after debugging
   flog.debug("worker", "prompt_preview: " .. (prompt and prompt:sub(1, 300):gsub("\n", "\\n") or "nil")) -- TODO: remove after debugging
 

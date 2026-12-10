@@ -89,6 +89,7 @@ local function generate_with_cli(prompt, context, callback)
     model = context.model or context.model_id or get_claude_config().model or DEFAULT_CLI_MODEL,
     system_prompt = get_system_prompt(context),
     prompt = prompt,
+    prompt_type = context.prompt_type,
   }
   utils.notify("Sending request to Claude CLI...", vim.log.levels.INFO)
   return cli.generate(request_data, function(code, err, usage)
@@ -140,7 +141,7 @@ function M.generate(prompt, context, callback)
       return
     end
 
-    local result = parse_response.parse(parsed)
+    local result = parse_response.parse(parsed, context and context.prompt_type)
     if result.error then
       local safe_err = report_error(result.error)
       callback(nil, safe_err)

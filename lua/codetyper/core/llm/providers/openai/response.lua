@@ -38,8 +38,9 @@ end
 
 --- Parse a Codex Responses response into Codetyper's common contract.
 ---@param parsed table|nil
+---@param prompt_type string|nil
 ---@return table { code: string|nil, text: string|nil, error: string|nil, usage: table|nil }
-function M.parse(parsed)
+function M.parse(parsed, prompt_type)
   if type(parsed) ~= "table" then
     return { code = nil, text = nil, error = "Empty OpenAI response", usage = nil }
   end
@@ -54,7 +55,7 @@ function M.parse(parsed)
 
   local raw_usage = type(parsed.usage) == "table" and parsed.usage or {}
   return {
-    code = extract_code(text),
+    code = extract_code(text, prompt_type),
     text = text,
     error = nil,
     usage = {

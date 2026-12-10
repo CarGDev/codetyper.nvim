@@ -3,8 +3,9 @@ local extract_code = require("codetyper.core.llm.shared.extract_code")
 
 --- Parse Ollama API response
 ---@param parsed table JSON-decoded response
+---@param prompt_type string|nil
 ---@return table { code: string|nil, error: string|nil, usage: table|nil }
-local function parse(parsed)
+local function parse(parsed, prompt_type)
   if not parsed then
     return { code = nil, error = "Empty response", usage = nil }
   end
@@ -19,7 +20,7 @@ local function parse(parsed)
   }
 
   if parsed.response then
-    local code = extract_code(parsed.response)
+    local code = extract_code(parsed.response, prompt_type)
     return { code = code, error = nil, usage = usage }
   end
 

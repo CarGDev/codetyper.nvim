@@ -35,7 +35,7 @@ function M.generate(prompt, context, callback)
       return
     end
 
-    local result = parse_response(parsed)
+    local result = parse_response(parsed, context and context.prompt_type)
 
     if result.error then
       utils.notify(result.error, vim.log.levels.ERROR)
