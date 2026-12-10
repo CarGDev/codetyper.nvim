@@ -164,3 +164,160 @@ describe("async model catalog", function()
     assert.is_false(snapshot.fallback)
   end)
 end)
+
+describe("claude availability by auth mode", function()
+  local RELOADED = {
+    "codetyper",
+    "codetyper.core.llm.shared.http",
+    "codetyper.core.llm.providers.claude.models",
+    "codetyper.config.credentials",
+  }
+  local saved_modules, original_executable, original_select, original_key
+  local claude_config, has_binary, http_calls
+
+  before_each(function()
+    saved_modules = {}
+    for _, name in ipairs(RELOADED) do
+      saved_modules[name] = { value = package.loaded[name] }
+      package.loaded[name] = nil
+    end
+    original_executable, original_select = vim.fn.executable, vim.ui.select
+    original_key = vim.env.ANTHROPIC_API_KEY
+    vim.env.ANTHROPIC_API_KEY = nil
+    claude_config, has_binary, http_calls = { auth_mode = "cli" }, true, 0
+
+    package.loaded["codetyper"] = {
+      get_config = function()
+        return { llm = { provider = "claude", claude = claude_config } }
+      end,
+    }
+    package.loaded["codetyper.core.llm.shared.http"] = {
+      get = function()
+        http_calls = http_calls + 1
+      end,
+    }
+    vim.fn.executable = function(name)
+      return (name == "claude" and has_binary) and 1 or 0
+    end
+  end)
+
+  after_each(function()
+    vim.fn.executable, vim.ui.select = original_executable, original_select
+    vim.env.ANTHROPIC_API_KEY = original_key
+    for _, name in ipairs(RELOADED) do
+      package.loaded[name] = saved_modules[name].value
+    end
+  end)
+
+  local function claude_models()
+    return require("codetyper.core.llm.providers.claude.models")
+  end
+
+  local function fetch()
+    local result, failure
+    claude_models().fetch(function(models, err)
+      result, failure = models, err
+    end)
+    return result, failure
+  end
+
+  local function ids(models)
+    return vim.tbl_map(function(item)
+      return item.id
+    end, models)
+  end
+
+  local function credentials_without_storage()
+    local credentials = require("codetyper.config.credentials")
+    credentials.load = function()
+      return { version = 1, providers = {} }
+    end
+    return credentials
+  end
+
+  local function claude_status()
+    for _, provider in ipairs(credentials_without_storage().list_providers()) do
+      if provider.name == "claude" then
+        return provider
+      end
+    end
+  end
+
+  local function switchable_providers()
+    local offered
+    vim.ui.select = function(items)
+      offered = items
+    end
+    credentials_without_storage().interactive_switch_provider()
+    return offered or {}
+  end
+
+  it("lists aliases and the configured model in cli mode without a key or HTTP", function()
+    claude_config.model = "claude-opus-4-5"
+    local models, err = fetch()
+
+    assert.is_nil(err)
+    assert.is_true(claude_models().is_available())
+    assert.same({ "opus", "sonnet", "claude-opus-4-5" }, ids(models))
+    assert.are.equal("claude", models[1].provider)
+    assert.is_false(models[1].capabilities.tools)
+    assert.are.equal(0, http_calls)
+  end)
+
+  it("does not repeat an alias or list an unusable configured model", function()
+    claude_config.model = "sonnet"
+    assert.same({ "opus", "sonnet" }, ids(fetch()))
+    claude_config.model = 42
+    assert.same({ "opus", "sonnet" }, ids(fetch()))
+  end)
+
+  it("never calls the API in cli mode even when a key is set", function()
+    vim.env.ANTHROPIC_API_KEY = "environment-anthropic-secret"
+    assert.is_not_nil(fetch())
+    assert.are.equal(0, http_calls)
+  end)
+
+  it("is unavailable in cli mode without the claude binary", function()
+    has_binary = false
+    vim.env.ANTHROPIC_API_KEY = "environment-anthropic-secret"
+    local models, err = fetch()
+
+    assert.is_nil(models)
+    assert.matches("claude CLI", err)
+    assert.is_false(claude_models().is_available())
+    assert.is_false(claude_status().configured)
+    assert.is_false(vim.tbl_contains(switchable_providers(), "claude"))
+    assert.are.equal(0, http_calls)
+  end)
+
+  it("fails closed on an unknown auth mode", function()
+    claude_config.auth_mode = "__proto__"
+    vim.env.ANTHROPIC_API_KEY = "environment-anthropic-secret"
+    local models, err = fetch()
+
+    assert.is_nil(models)
+    assert.matches("auth_mode", err)
+    assert.is_false(claude_models().is_available())
+    assert.is_false(claude_status().configured)
+    assert.are.equal(0, http_calls)
+  end)
+
+  it("still requires the environment key in api_key mode", function()
+    claude_config.auth_mode = nil
+    local models, err = fetch()
+
+    assert.is_nil(models)
+    assert.matches("ANTHROPIC_API_KEY", err)
+    assert.is_false(claude_models().is_available())
+    assert.is_false(claude_status().configured)
+  end)
+
+  it("reports claude as configured and switchable in cli mode without a key", function()
+    local status = claude_status()
+
+    assert.is_true(status.configured)
+    assert.is_false(status.has_api_key)
+    assert.are.equal("config", status.source)
+    assert.is_true(vim.tbl_contains(switchable_providers(), "claude"))
+  end)
+end)

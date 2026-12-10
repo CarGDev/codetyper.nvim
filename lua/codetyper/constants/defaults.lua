@@ -32,6 +32,7 @@ local defaults = {
       ask_model = "gpt-5-mini", -- Cheaper model for question/explain calls
     },
     claude = {
+      auth_mode = "api_key", -- "api_key", or "cli" for the local `claude auth login` session
       model = "claude-sonnet-4-5", -- Uses ANTHROPIC_API_KEY from the environment
       ask_model = "claude-3-5-haiku-20241022", -- Optional cheaper Anthropic model
     },
